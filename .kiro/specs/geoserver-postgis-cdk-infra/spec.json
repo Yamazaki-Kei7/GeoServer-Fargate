@@ -1,9 +1,9 @@
 {
   "feature_name": "geoserver-postgis-cdk-infra",
   "created_at": "2026-02-23T00:00:00Z",
-  "updated_at": "2026-02-23T05:00:00Z",
+  "updated_at": "2026-02-23T06:00:00Z",
   "language": "ja",
-  "phase": "tasks-approved",
+  "phase": "implementation-complete",
   "approvals": {
     "requirements": {
       "generated": true,

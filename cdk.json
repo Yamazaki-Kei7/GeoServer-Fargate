@@ -22,6 +22,16 @@
     "@aws-cdk/core:target-partitions": [
       "aws",
       "aws-cn"
-    ]
+    ],
+    "databaseName": "geoserverdb",
+    "geoserverImage": "docker.osgeo.org/geoserver:2.26.0",
+    "auroraMaxCapacity": 2,
+    "auroraMinCapacity": 0,
+    "ecsTaskCpu": 1024,
+    "ecsTaskMemory": 2048,
+    "desiredTaskCount": 2,
+    "maxTaskCount": 9,
+    "minTaskCount": 2,
+    "cpuTargetUtilization": 70
   }
 }
