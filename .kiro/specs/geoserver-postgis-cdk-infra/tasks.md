@@ -1,7 +1,7 @@
 # 実装タスク
 
 - [ ] 1. CDKプロジェクトの初期化とContext設定
-- [ ] 1.1 CDK TypeScriptプロジェクトをスキャフォールドする
+- [x] 1.1 CDK TypeScriptプロジェクトをスキャフォールドする
   - `cdk init app --language typescript`でプロジェクトを初期化する
   - `bin/app.ts`にエントリポイントを作成し、メインスタックをインスタンス化する
   - `lib/geoserver-stack.ts`にスタッククラスの空の骨格を作成する
