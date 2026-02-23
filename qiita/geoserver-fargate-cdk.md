@@ -315,37 +315,6 @@ const auroraCluster = new rds.DatabaseCluster(this, 'AuroraCluster', {
 ワークショップでは「Note: While we do not use AWS Secrets Manager in the lab this would be a best practice for a production deployment.」と記載されていました。CDK版ではこのベストプラクティスをデフォルトで採用しています。
 :::
 
-## GeoServerの設定
-
-### PostGISのインストールとデータのロード
-
-:::note warn
-PostGIS拡張機能の有効化とデータのロードはデータベース内でのSQL操作が必要なため、CDKの範囲外です。デプロイ後にAWS CloudShell等から以下のコマンドを実行してください。
-
-```sql
-CREATE EXTENSION postgis;
-```
-
-データのロード手順はワークショップの「[Install PostGIS and load data](https://catalog.us-east-1.prod.workshops.aws/workshops/6c88d70d-b69d-435f-9990-3a651cdf5311/en-US/30-configure-geoserver/301-populate-database)」を参照してください。
-:::
-
-データベースへの接続情報は、デプロイ後のCloudFormation Outputsから取得できます。
-
-```bash
-# Aurora エンドポイントの確認
-aws cloudformation describe-stacks --stack-name GeoServerStack \
-  --query 'Stacks[0].Outputs[?OutputKey==`AuroraClusterEndpoint`].OutputValue' \
-  --output text
-
-# Secrets Manager からパスワードを取得
-aws cloudformation describe-stacks --stack-name GeoServerStack \
-  --query 'Stacks[0].Outputs[?OutputKey==`AuroraSecretArn`].OutputValue' \
-  --output text
-
-# 上記のARNでシークレットを参照
-aws secretsmanager get-secret-value --secret-id <上記のARN>
-```
-
 ### ECSクラスターを作成する
 
 ワークショップではECSコンソールから「HOLCluster」という名前でクラスターを作成しました。CDK ではたった3行です。
@@ -429,14 +398,6 @@ fileSystem.grantRootAccess(taskDefinition.taskRole.grantPrincipal);
 :::note info
 ワークショップでは「Cloudwatch log groupが作成されていなければ手動で作成してください」という注意書きがありましたが、CDK ではロググループを明示的に定義するため、この問題は発生しません。
 :::
-
-### GeoServerを実行する
-
-ワークショップではこの段階で単一タスクを手動で起動して動作確認を行いました。CDK ではサービスとしてまとめて定義するため、このステップはスキップし、次の「負荷分散されたGeoServerを作成する」で一気に構築します。
-
-### GeoServerの使用と設定
-
-GeoServer の Web UI での操作（ワークスペースの作成、ストアの追加、レイヤーの公開など）はデプロイ後に手動で行います。手順はワークショップの「[Use and configure Geoserver](https://catalog.us-east-1.prod.workshops.aws/workshops/6c88d70d-b69d-435f-9990-3a651cdf5311/en-US/30-configure-geoserver/305-configure-use-geoserver)」を参照してください。
 
 ### ターゲットグループを作成する
 
@@ -550,9 +511,7 @@ new cdk.CfnOutput(this, 'AuroraSecretArn', {
 - Auto Scaling はワークショップの値をそのまま使用（最小2、最大9、CPU 70%）
 - `CfnOutput` でデプロイ後に必要な情報を出力
 
-## デプロイと動作確認
-
-### デプロイ
+## デプロイ
 
 ```bash
 # スタックの合成（テンプレートの生成確認）
@@ -571,17 +530,298 @@ GeoServerStack.AuroraClusterEndpoint = geoserverstack-auroracluster-XXXXX.cluste
 GeoServerStack.AuroraSecretArn = arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:AuroraClusterSecret-XXXXX
 ```
 
-### 動作確認
+ブラウザで `http://<AlbDnsName>/geoserver/web` にアクセスし、GeoServer の Web UI が表示されればインフラの構築は成功です。
 
-ブラウザで以下のURLにアクセスします。
+## デプロイ後の設定
+
+CDKによるインフラ構築が完了したら、PostGISの設定とGeoServerの設定を行います。これらはデータベース操作やWeb UI操作が必要なため、CDKの範囲外のマニュアル作業です。
+
+### PostGISのインストールとデータのロード
+
+#### データベース接続情報の取得
+
+CDKデプロイ後のCloudFormation Outputsから接続情報を取得します。
+
+```bash
+# Aurora エンドポイントの取得
+AURORA_ENDPOINT=$(aws cloudformation describe-stacks --stack-name GeoServerStack \
+  --query 'Stacks[0].Outputs[?OutputKey==`AuroraClusterEndpoint`].OutputValue' \
+  --output text)
+
+# Secrets Manager ARN の取得
+SECRET_ARN=$(aws cloudformation describe-stacks --stack-name GeoServerStack \
+  --query 'Stacks[0].Outputs[?OutputKey==`AuroraSecretArn`].OutputValue' \
+  --output text)
+
+# postgres ユーザーのパスワードを取得
+aws secretsmanager get-secret-value --secret-id $SECRET_ARN \
+  --query 'SecretString' --output text | jq -r '.password'
+```
+
+#### データベースへの接続
+
+Aurora はプライベートサブネットに配置されているため、VPC内からアクセスする必要があります。AWS CloudShell の VPC 環境や、パブリックサブネットに配置した踏み台EC2インスタンス等から接続してください。
+
+```bash
+psql --host=$AURORA_ENDPOINT \
+  --port=5432 \
+  --username=postgres \
+  --password \
+  --dbname=geoserverdb
+```
+
+パスワードを求められたら、上記で取得した Secrets Manager のパスワードを入力します。
+
+#### PostGIS用ロールとデータベースの作成
+
+`postgres` ユーザーで接続後、PostGIS管理用のロールとデータベースを作成します。
+
+```sql
+-- PostGIS管理用ロールの作成
+CREATE ROLE gis_admin LOGIN PASSWORD '<任意のパスワード>';
+
+-- rds_superuser権限の付与（拡張機能のインストールに必要）
+GRANT rds_superuser TO gis_admin;
+
+-- PostGIS用データベースの作成
+CREATE DATABASE lab_gis;
+
+-- gis_adminに全権限を付与
+GRANT ALL PRIVILEGES ON DATABASE lab_gis TO gis_admin;
+```
+
+#### PostGIS拡張機能の有効化
+
+一度 `quit` でセッションを終了し、`gis_admin` ユーザーで `lab_gis` データベースに再接続します。
+
+```bash
+psql --host=$AURORA_ENDPOINT \
+  --port=5432 \
+  --username=gis_admin \
+  --password \
+  --dbname=lab_gis
+```
+
+PostGIS拡張機能をインストールします。
+
+```sql
+CREATE EXTENSION postgis;
+CREATE EXTENSION postgis_raster;
+CREATE EXTENSION fuzzystrmatch;
+CREATE EXTENSION postgis_tiger_geocoder;
+CREATE EXTENSION postgis_topology;
+CREATE EXTENSION address_standardizer_data_us;
+```
+
+スキーマの所有権を `gis_admin` に変更します。
+
+```sql
+ALTER SCHEMA tiger OWNER TO gis_admin;
+ALTER SCHEMA tiger_data OWNER TO gis_admin;
+ALTER SCHEMA topology OWNER TO gis_admin;
+```
+
+PostGISオブジェクトの所有権も一括変更します。
+
+```sql
+CREATE FUNCTION exec(text) returns text language plpgsql volatile AS $f$ BEGIN EXECUTE $1; RETURN $1; END; $f$;
+
+SELECT exec('ALTER TABLE ' || quote_ident(s.nspname) || '.' || quote_ident(s.relname) || ' OWNER TO gis_admin;')
+FROM (
+  SELECT nspname, relname
+  FROM pg_class c JOIN pg_namespace n ON (c.relnamespace = n.oid)
+  WHERE nspname in ('tiger','topology') AND relkind IN ('r','S','v') ORDER BY relkind = 'S') s;
+```
+
+#### インストールの確認
+
+PostGISが正しくインストールされたか確認します。
+
+```sql
+-- tigerスキーマのテスト
+SET search_path=public,tiger;
+SELECT address, streetname, streettypeabbrev, zip
+FROM normalize_address('1 Devonshire Place, Boston, MA 02109') AS na;
+
+-- topologyスキーマのテスト
+SELECT topology.createtopology('my_new_topo',26986,0.5);
+```
+
+#### サンプルデータのロード
+
+`quit` でpsqlを終了し、PostGISチュートリアル用のサンプルデータをダウンロードしてデータベースにロードします。
+
+```bash
+# サンプルデータのダウンロードと展開
+curl -o postgis-workshop-2020.zip \
+  https://s3.amazonaws.com/s3.cleverelephant.ca/postgis-workshop-2020.zip
+unzip postgis-workshop-2020.zip
+cd postgis-workshop/data
+
+# データベースへリストア
+pg_restore --host=$AURORA_ENDPOINT \
+  --port=5432 \
+  --username=gis_admin \
+  --password \
+  --dbname=lab_gis nyc_data.backup
+```
+
+:::note info
+リストア時に `role "postgres" does not exist` 関連の ALTER TABLE エラーが出力されますが、無視して問題ありません。
+:::
+
+### GeoServerの使用と設定
+
+GeoServer の Web UI でワークスペースの作成、データストアの追加、レイヤーの公開を行います。
+
+#### GeoServer Web UIへのアクセス
+
+ブラウザで以下のURLにアクセスします。URLは大文字・小文字を区別するので注意してください。
 
 ```
 http://<AlbDnsName>/geoserver/web
 ```
 
-GeoServer の Web UI が表示されれば成功です。デフォルトのログインは `admin` / `geoserver` です。
+`AlbDnsName` はデプロイ時のCloudFormation Outputsに表示されています。コマンドで取得する場合は以下を実行します。
 
-### クリーンアップ
+```bash
+aws cloudformation describe-stacks --stack-name GeoServerStack \
+  --query 'Stacks[0].Outputs[?OutputKey==`AlbDnsName`].OutputValue' \
+  --output text
+```
+
+GeoServer のホーム画面が表示されたら、右上の **Sign in** から以下のデフォルト認証情報でログインします。
+
+| 項目 | 値 |
+|---|---|
+| Username | `admin` |
+| Password | `geoserver` |
+
+:::note warn
+これはGeoServerのデフォルト認証情報です。本番環境では必ず変更してください。
+:::
+
+ログイン後、左メニューの **Layer Preview** をクリックすると、GeoServer組み込みのデモレイヤーを確認できます。
+
+#### ワークスペースの作成
+
+ワークスペースはGeoServerでデータを整理するための論理的なコンテナです。
+
+1. 左メニューの **Workspaces** をクリック
+2. **Add new workspace** をクリック
+3. 以下を入力して **Save** をクリック
+
+| 項目 | 値 |
+|---|---|
+| Name | `HOLworkspace` |
+| Namespace URI | `http://www.myholworkspace.com` |
+
+#### EFS上のShapefileをデータストアとして追加
+
+GeoServerコンテナにマウントされたEFS（`/opt/geoserver_data/`）上にあるビルトインのShapefileを使って、最初のレイヤーを公開します。
+
+1. 左メニューの **Stores** をクリック
+2. **Add new Store** をクリック
+3. **Vector Data Sources** セクションの **Shapefile** を選択
+4. 以下を入力
+
+| 項目 | 値 |
+|---|---|
+| Workspace | `HOLworkspace` |
+| Data Source Name | `HOLefsusstates` |
+| Description | `US states from EFS` |
+
+5. **Shapefile location** フィールドの横にある **browse** リンクをクリック
+6. `data/` → `shapefiles/` → `states.shp` の順にリンクをクリックして選択
+7. **Save** をクリック
+
+#### Shapefileレイヤーの公開
+
+ストア保存後、自動的に **New Layer** 画面に遷移します。
+
+1. `states` の横にある **Publish** リンクをクリック
+2. **Edit Layer** 画面で以下を入力
+
+| 項目 | 値 |
+|---|---|
+| Name | `HOL EFS US States` |
+| Title | `HOL EFS US States` |
+
+3. 画面を下にスクロールし、**Bounding Boxes** セクションの **Compute from Native bounds** リンクをクリック（座標の範囲が自動計算される）
+4. **Save** をクリック
+
+**Layer Preview** 画面に移動し、`HOL EFS US States` の横にある **OpenLayers** リンクをクリックすると、米国の州境界マップが新しいタブで表示されます。これでEFS上のShapefileからレイヤーを公開できました。
+
+#### PostGISデータストアの追加
+
+次に、前のセクションでセットアップしたPostGISデータベースをデータストアとして追加します。
+
+1. 左メニューの **Stores** をクリック
+2. **Add new Store** をクリック
+3. **Vector Data Sources** セクションの **PostGIS** を選択
+4. 以下を入力
+
+| 項目 | 値 |
+|---|---|
+| Workspace | `HOLworkspace` |
+| Data Source Name | `NYC-postgis` |
+| Description | `PostGIS workshop DB` |
+| Host | Auroraエンドポイント（CloudFormation Outputsの `AuroraClusterEndpoint`） |
+| Port | `5432` |
+| Database | `lab_gis` |
+| User | `gis_admin` |
+| Password | PostGIS設定時に `gis_admin` に設定したパスワード |
+
+5. **Save** をクリック
+
+:::note info
+Aurora PostgreSQLのエンドポイントは以下のコマンドで確認できます。
+
+```bash
+aws cloudformation describe-stacks --stack-name GeoServerStack \
+  --query 'Stacks[0].Outputs[?OutputKey==`AuroraClusterEndpoint`].OutputValue' \
+  --output text
+```
+:::
+
+:::note warn
+Aurora PostgreSQL 17以降を使用している場合は、SSL接続が必要です。PostGISストアの設定画面下部にある **SSL mode** ドロップダウンで **REQUIRE** を選択してください。本記事で使用しているPostgreSQL 15.10では不要です。
+:::
+
+#### PostGISレイヤーの公開
+
+ストア保存後、**New Layer** 画面に遷移します。サンプルデータとしてロードしたニューヨーク市のデータセットが一覧で表示されます。
+
+1. `nyc_census_blocks` の横にある **Publish** リンクをクリック
+2. **Edit Layer** 画面で以下を入力
+
+| 項目 | 値 |
+|---|---|
+| Name | `HOL_nyc_census_blocks` |
+| Title | `HOL_nyc_census_blocks` |
+
+3. 画面を下にスクロールし、**Bounding Boxes** セクションの **Compute from Native bounds** リンクをクリック
+4. **Save** をクリック
+
+#### レイヤーのプレビュー
+
+公開した全レイヤーが正しく表示されるか確認します。
+
+1. 左メニューの **Layer Preview** をクリック
+2. 公開したレイヤーの横にある **OpenLayers** リンクをクリック
+
+| レイヤー名 | データソース | 表示内容 |
+|---|---|---|
+| `HOL EFS US States` | EFS上のShapefile | 米国の州境界 |
+| `HOL_nyc_census_blocks` | PostGISデータベース | ニューヨーク市の国勢調査ブロック |
+
+それぞれの地図が表示されれば、EFS共有ファイルシステムとPostGISデータベースの両方からGeoServerでデータを配信できていることが確認できます。
+
+:::note info
+ここで設定したワークスペース、ストア、レイヤーの情報はEFS上の `/opt/geoserver_data/` に保存されます。EFSを共有ファイルシステムとして使用しているため、ECSサービスがスケールアウトした場合も、全タスクで同じ設定が共有されます。
+:::
+
+## クリーンアップ
 
 ```bash
 npx cdk destroy
